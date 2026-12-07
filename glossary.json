@@ -11,9 +11,9 @@
    "fan": ["battery", "batteries"],
    "source": "App. C1 'Energy Store (ES)'; F1.com glossary: 'Battery: common name for the Energy Store'"},
 
-  {"rulebook": ["ERS-K"],
-   "fan": ["battery power", "electric power", "electric motor", "hybrid power", "KERS", "MGU-K", "ERS"],
-   "source": "App. C1 'ERS-K' (only part of ERS allowed to propel the car); F1.com glossary 'ERS', 'MGU-K'; englishgrammar.org 'KERS'"},
+  {"rulebook": ["ERS-K", "kW"],
+   "fan": ["battery power", "electric power", "electric motor", "hybrid power", "KERS", "MGU-K", "ERS", "how much power", "power output", "horsepower"],
+   "source": "App. C1 'ERS-K' (only part of ERS allowed to propel the car); F1.com glossary 'ERS', 'MGU-K'; englishgrammar.org 'KERS'; kW added so power questions find the 350 kW limit"},
 
   {"rulebook": ["Boost"],
    "fan": ["boost button", "boost mode"],
