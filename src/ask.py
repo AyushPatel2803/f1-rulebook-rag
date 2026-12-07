@@ -27,6 +27,7 @@ MODEL = "openai/gpt-oss-20b"
 TOP_K = 8  # the right rule is often ranked 4-8, so 3 cards wasn't enough
 MIN_SCORE = 0.0  # gate off: tested, the AI and the citation check refuse junk on their own
 FAN_K = 3  # most extra cards the word bank may add
+DEF_K = 2  # most definition cards (from the appendices) the word bank may add
 PART_K = 3  # most extra cards each part of a multi-part question may add
 KEYWORD_K = 2  # most extra cards the exact-word search may add
 EXC_LOOK = 3  # how many of the top cards are checked for an exception
@@ -158,7 +159,12 @@ def retrieve(question):
         add([(c, s) for c, s in lane if mentions(c, words)], FAN_K)
 
     # exact words and units the meaning search smooths over; the rulebook words count too
-    add(keywords.top_rules(keyword_index, cards, question + " " + " ".join(words)), KEYWORD_K)
+    exact = keywords.top_rules(keyword_index, cards, question + " " + " ".join(words), k=60)
+    add(exact, KEYWORD_K)
+
+    # the rulebook defines its own words in the appendices, and ordinary rules crowd those cards out
+    if words:
+        add([(c, s) for c, s in exact if c["rule"].startswith("Appendix") and mentions(c, words)], DEF_K)
 
     # an exception card is useless without the general rule it changes
     add(exception_pulls(top), EXC_K)
