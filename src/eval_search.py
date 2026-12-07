@@ -1,77 +1,94 @@
-"""Test 1: does the right rule reach the AI for each practice question?"""
+"""Free search test: shows which rules reach the AI for each practice question. No AI calls."""
 import json
-from collections import Counter
+import sys
 
-from ask import MIN_SCORE, TOP_K, retrieve, rulebook_words, search, split_question
+from ask import TOP_K, retrieve, rulebook_words, search, split_question
 
-SPLIT = "practice"
-DEPTH = 20  # how far down the normal search to look for the right rule
+DEPTH = 20  # how far down the normal search we look for a rule
 
+# some answers need rules the test set doesn't list, like the exception that adds the 4th engine
+NEEDED_OVERRIDE = {
+    16: ["B8.2.2", "B8.2.3"],
+}
 
-def rule_matches(rule, expected):
-    # an expected "B1.9" also counts if search found a sub-rule like "B1.9.6"
-    return any(rule == e or rule.startswith(e + ".") for e in expected)
-
-
-def find(results, expected):
-    return next((n for n, (card, _) in enumerate(results, 1)
-                 if rule_matches(card["rule"], expected)), None)
+# the practice questions the app gets wrong, to see which bucket each one is in
+WRONG_NOW = [8, 16, 22, 53, 55]
 
 
-with open("tests/test_set.json", encoding="utf-8") as f:
-    tests = [t for t in json.load(f) if t["split"] == SPLIT]
-real = [t for t in tests if t["answerable"]]
-tricks = [t for t in tests if not t["answerable"]]
+def is_match(card_rule, needed):
+    return card_rule == needed or card_rule.startswith(needed + ".")
 
-hits, totals = Counter(), Counter()
-in_depth, from_extras = 0, 0
-blocked_real = []
 
-print(f"Real questions ({len(real)}): does the right rule reach the AI?\n")
-for t in real:
-    normal = search(t["question"], k=DEPTH)
-    rank = find(normal, t["expected_rules"])
-    best = normal[0][1]
-    sent = retrieve(t["question"])
-    got = find(sent, t["expected_rules"])
-    via_extras = got is not None and got > TOP_K
+def first_rank(rules, needed):
+    for i, rule in enumerate(rules, start=1):
+        if is_match(rule, needed):
+            return i
+    return None
 
-    totals[t["category"]] += 1
-    if got:
-        hits[t["category"]] += 1
-    if rank:
-        in_depth += 1
-    if via_extras:
-        from_extras += 1
-    if best < MIN_SCORE:
-        blocked_real.append(t["id"])
 
-    status = "HIT " if got else "miss"
-    shown = rank if rank else f">{DEPTH}"
-    note = "   <- found by word bank / splitting" if via_extras else ""
-    print(f"  {status}  #{t['id']:<3} rank {shown:<4} cards {len(sent):<3} {t['question'][:50]}{note}")
+def main():
+    label = sys.argv[1] if len(sys.argv) > 1 else "latest"
+    with open("tests/test_set.json", encoding="utf-8") as f:
+        tests = json.load(f)
+    tests = [t for t in tests if t["split"] == "practice" and t["answerable"] and t["expected_rules"]]
 
-total_hits = sum(hits.values())
-print(f"\nRight rule sent to the AI: {total_hits}/{len(real)} ({total_hits / len(real):.0%})")
-print(f"  from normal search (top {TOP_K}): {total_hits - from_extras}")
-print(f"  added by word bank / splitting: {from_extras}")
-print(f"Right rule anywhere in the normal top {DEPTH}: {in_depth}/{len(real)}")
-print("By category:")
-for cat in sorted(totals):
-    print(f"  {cat:<22} {hits[cat]}/{totals[cat]}")
+    print(f"Search test '{label}': {len(tests)} questions, normal search top {TOP_K}\n")
+    rows = []
+    for t in tests:
+        q = t["question"]
+        needed = NEEDED_OVERRIDE.get(t["id"], t["expected_rules"])
+        normal = [card["rule"] for card, _ in search(q, k=DEPTH)]
+        sent = [card["rule"] for card, _ in retrieve(q)]
 
-print("\nWord bank fired on:")
-for t in tests:
-    words = rulebook_words(t["question"])
-    if words:
-        print(f"  #{t['id']:<3} -> {', '.join(words)}")
+        per_rule = {}
+        for n in needed:
+            per_rule[n] = {"normal_rank": first_rank(normal, n), "sent_rank": first_rank(sent, n)}
+        found = [n for n in needed if per_rule[n]["sent_rank"]]
+        status = "ALL" if len(found) == len(needed) else ("PARTIAL" if found else "NONE")
 
-print("\nSplit into parts:")
-for t in tests:
-    parts = split_question(t["question"])
-    if len(parts) > 1:
-        print(f"  #{t['id']:<3} -> " + "  |  ".join(parts))
+        notes = []
+        if rulebook_words(q):
+            notes.append("word bank")
+        if len(split_question(q)) > 1:
+            notes.append("split")
+        detail = "; ".join(
+            f"{n}: {'card ' + str(r['sent_rank']) if r['sent_rank'] else 'NOT SENT'}"
+            f" (normal rank {r['normal_rank'] or '>' + str(DEPTH)})"
+            for n, r in per_rule.items()
+        )
+        tail = f"  [{', '.join(notes)}]" if notes else ""
+        print(f"  {t['id']:>2}  {status:<8} {len(sent):>2} cards  {detail}{tail}")
+        rows.append({"id": t["id"], "category": t["category"], "needed": needed, "status": status,
+                     "cards_sent": len(sent), "per_rule": per_rule, "sent_order": sent})
 
-blocked_tricks = [t["id"] for t in tricks if search(t["question"])[0][1] < MIN_SCORE]
-print(f"\nGate ({MIN_SCORE:.0%}) wrongly blocks real questions: {blocked_real or 'none'}")
-print(f"Gate blocks trick questions: {len(blocked_tricks)}/{len(tricks)} {blocked_tricks}")
+    total = len(rows)
+    all_sent = sum(r["status"] == "ALL" for r in rows)
+    any_sent = sum(r["status"] != "NONE" for r in rows)
+    print(f"\nEvery needed rule sent to the AI: {all_sent}/{total}")
+    print(f"At least one needed rule sent:    {any_sent}/{total}")
+    print(f"Average cards sent: {sum(r['cards_sent'] for r in rows) / total:.1f}")
+
+    for k in (1, 3, 5, 8):
+        hit = sum(all(v["normal_rank"] and v["normal_rank"] <= k for v in r["per_rule"].values()) for r in rows)
+        print(f"Normal search, every needed rule in top {k}: {hit}/{total}")
+
+    print("\nBy category (every needed rule sent):")
+    for cat in sorted({r["category"] for r in rows}):
+        group = [r for r in rows if r["category"] == cat]
+        print(f"  {cat:<16} {sum(r['status'] == 'ALL' for r in group)}/{len(group)}")
+
+    problems = [r["id"] for r in rows if r["status"] != "ALL"]
+    print(f"\nSearch problem (a needed rule never reached the AI): {problems}")
+    print("Your wrong questions:")
+    for r in rows:
+        if r["id"] in WRONG_NOW:
+            bucket = "search is fine, so it's the AI" if r["status"] == "ALL" else "SEARCH problem"
+            print(f"  #{r['id']}: {bucket}")
+
+    with open(f"results/search_audit_{label}.json", "w", encoding="utf-8") as f:
+        json.dump(rows, f, indent=1)
+    print(f"\nSaved results/search_audit_{label}.json")
+
+
+if __name__ == "__main__":
+    main()
