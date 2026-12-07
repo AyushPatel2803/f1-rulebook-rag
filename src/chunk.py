@@ -78,6 +78,7 @@ def breadcrumb(rule):
 
 
 MIN_CHARS = 80    # below this it's a contents-page entry or an empty heading
+MIN_BODY = 30     # unless it has a real sentence after the title ("...may not exceed 350kW.")
 MAX_CHARS = 2000  # keeps chunks within what the embedding model handles well
 
 final = []
@@ -87,7 +88,12 @@ dropped = 0
 for c in chunks:
     text = "\n".join(line for label, line in c["lines"]).strip()
 
-    if len(text) < MIN_CHARS:
+    body_lines = [line for label, line in c["lines"][1:]]
+    if body_lines and c["title"] and body_lines[0].strip() == c["title"]:
+        body_lines = body_lines[1:]
+    body = "\n".join(body_lines).strip()
+
+    if len(text) < MIN_CHARS and len(body) < MIN_BODY:
         dropped += 1
         continue
 
