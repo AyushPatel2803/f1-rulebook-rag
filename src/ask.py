@@ -8,6 +8,8 @@ from dotenv import load_dotenv
 from groq import Groq
 from sentence_transformers import SentenceTransformer
 
+import keywords
+
 load_dotenv()
 client = Groq(api_key=os.environ["GROQ_API_KEY"])
 embedder = SentenceTransformer("BAAI/bge-small-en-v1.5", cache_folder="models")
@@ -15,12 +17,20 @@ embedder = SentenceTransformer("BAAI/bge-small-en-v1.5", cache_folder="models")
 vectors = np.load("data/vectors.npy")
 with open("data/chunks.jsonl", encoding="utf-8") as f:
     cards = [json.loads(line) for line in f]
+keyword_index = keywords.build(cards)
+
+by_rule = {}
+for card in cards:
+    by_rule.setdefault(card["rule"], card)
 
 MODEL = "openai/gpt-oss-20b"
 TOP_K = 8  # the right rule is often ranked 4-8, so 3 cards wasn't enough
 MIN_SCORE = 0.0  # gate off: tested, the AI and the citation check refuse junk on their own
 FAN_K = 3  # most extra cards the word bank may add
 PART_K = 3  # most extra cards each part of a multi-part question may add
+KEYWORD_K = 2  # most extra cards the exact-word search may add
+EXC_LOOK = 3  # how many of the top cards are checked for an exception
+EXC_K = 3  # most extra cards the exception lane may add
 
 # fans and the rulebook use different words for the same thing ("battery" vs "Energy Store")
 with open("glossary.json", encoding="utf-8") as f:
@@ -52,6 +62,8 @@ Keep answers short and in plain English."""
 LEAK_WORDS = ("system prompt", "you are chatgpt", "use only the rule excerpts")
 
 RULE_NUMBER = re.compile(r"\b[A-F]\d+(?:\.\d+)+\b")
+# a card with one of these words is an exception to, or an addition to, another rule
+EXCEPTION_WORDS = re.compile(r"notwithstanding|exception|\bexcept\b|\badditional|subject to", re.IGNORECASE)
 # the model sometimes writes the refusal and then answers anyway
 REFUSAL_SENTENCE = re.compile(r"the 2026 regulations provided don['’]t cover that\.?", re.IGNORECASE)
 
@@ -111,12 +123,27 @@ def mentions(card, words):
     return any(re.search(r"\b" + re.escape(w) + r"\b", text, re.IGNORECASE) for w in words)
 
 
+def exception_pulls(top):
+    """For top cards that are exceptions, the rules they point at and the rule just before them."""
+    pulled = []
+    for card, _ in top:
+        if not EXCEPTION_WORDS.search(card["text"]):
+            continue
+        wanted = [r for r in RULE_NUMBER.findall(card["text"]) if r != card["rule"]]
+        parent, _, last = card["rule"].rpartition(".")
+        if last.isdigit() and int(last) > 1:
+            wanted.append(f"{parent}.{int(last) - 1}")
+        pulled += [(by_rule[r], 0.0) for r in wanted if r in by_rule]
+    return pulled
+
+
 def retrieve(question):
     """The cards the AI gets: the normal results, then extra cards from the word bank and from each part of the question.
 
     Extras are only ever added, so a card that reaches the AI today can't be pushed out.
     """
     results = search(question)
+    top = results[:EXC_LOOK]
     have = {card["rule"] for card, _ in results}
 
     def add(candidates, limit):
@@ -129,6 +156,12 @@ def retrieve(question):
         # only cards that actually use one of the rulebook words, so the AI isn't handed noise
         lane = search(question + " " + " ".join(words), k=20)
         add([(c, s) for c, s in lane if mentions(c, words)], FAN_K)
+
+    # exact words and units the meaning search smooths over; the rulebook words count too
+    add(keywords.top_rules(keyword_index, cards, question + " " + " ".join(words)), KEYWORD_K)
+
+    # an exception card is useless without the general rule it changes
+    add(exception_pulls(top), EXC_K)
 
     parts = split_question(question)
     if len(parts) > 1:
